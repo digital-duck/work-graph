@@ -34,7 +34,7 @@ def ask(graph, q=Q, **kw):
 
 def test_the_recipe_is_valid():
     r = recipes.Recipe("ask")                                          # loads and passes GraphLang's schema checks
-    assert {i["name"] for i in r._graph["workflow"]["inputs"]} == {"question", "graph", "semantic"}
+    assert {i["name"] for i in r.graph["workflow"]["inputs"]} == {"question", "graph", "semantic"}
 
 
 def test_a_cited_answer_is_grounded_and_the_model_saw_the_requirement_its_design_and_its_test(graph, monkeypatch):

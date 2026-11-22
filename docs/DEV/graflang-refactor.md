@@ -152,6 +152,10 @@ What needs a migration, because work-graph 0.2.0 is on PyPI and people have home
 - **Found on the way:** a test that failed about one run in four was a real bug: every export stamped a new time into the sync manifest, so a no-change `sync push` made a commit when the clock's second had changed. Fixed, with a deterministic test.
 - Other dd-embed providers (openai, gemini, voyage, huggingface) are not offered as backends yet: the `--backend` choices are still auto, ollama, sbert, tfidf. It is one entry in `_adapter` and the choices list if you want one.
 
+### After Phase 5: the shared helper (2026-11-22)
+
+`recipes.Recipe` now wraps `graphlang.recipes.Recipe` (graflang 0.3.0), the helper app-graph uses too; the six items app-graph's review collected went into GraphLang together (app-graph's `docs/DEV/graflang-refactor.md`, "Upstream items for GraphLang"). Here that removed the `python3` → `sys.executable` patch (which missed parts) and the fingerprint helper (`Recipe.fingerprint(extra)` is GraphLang's). Interface and tests unchanged except `Recipe.graph` (a copy) replacing the private `_graph`.
+
 ## 4. What does not change
 
 The CLI surface and file formats **except the renames of Phase 0b and the optional prompt and recipe names of Phase 2** (`graph.json`, the graph files, `workspace.yaml`, the area packs' schema), the home folder layout, the hooks and the plugin, sync, the UI, the shipped examples. A user who never uses `--semantic` or `ask` sees the renames only (and `utils migrate` handles an old home).

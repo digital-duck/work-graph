@@ -6,8 +6,6 @@ folder of that name in `<home>/custom/recipes/`; the custom one wins. Every mode
 """
 from __future__ import annotations
 
-import copy
-import sys
 from pathlib import Path
 
 from .. import llm, paths
@@ -39,46 +37,35 @@ def recipe_path(name: str) -> Path:
 
 
 class Recipe:
-    """A loaded recipe, run once per input set. Loading (YAML, schema check) happens once; each run works on a copy."""
+    """A loaded recipe, run once per input set: workgraph's names and model seam over GraphLang's `graphlang.recipes.Recipe`
+    (which loads once, runs each time on a copy, writes nothing beside the recipe and runs `python3` as this interpreter)."""
 
     def __init__(self, name: str, prompt: str | None = None):
-        from graphlang.grafr.bindings import bind_graph
-        from graphlang.grafr.runtime import load_graph
+        from graphlang.recipes import Recipe as GraphLangRecipe
         self.name, self.path = name, recipe_path(name)
-        self._graph = load_graph(self.path)
-        for node in self._graph.get("nodes", []):     # a recipe's program runs in THIS Python, so it can import workgraph
-            cmd = node.get("config", {}).get("command")
-            if isinstance(cmd, list) and cmd and cmd[0] == "python3":
-                cmd[0] = sys.executable
-        self.fingerprint = _fingerprint(self.path.parent, prompt_path(prompt) if prompt else None)
+        base = GraphLangRecipe(self.path)
+        found = None
         if prompt:       # a processor's own prompt file replaces the recipe's first prompt (by name in its `resources.prompts`)
             found = prompt_path(prompt)
             if not found:
                 raise FileNotFoundError(check_prompt(prompt))
-            target = next(iter(self._graph.get("resources", {}).get("prompts", {})), None)
+            target = next(iter(base.graph.get("resources", {}).get("prompts", {})), None)
             if not target:
                 raise ValueError(f"recipe {name!r} has no prompt to replace")
-            self._graph, _ = bind_graph(self._graph, {"resources": {"prompts": {target: str(found)}}})
+            base = base.with_bindings({"resources": {"prompts": {target: str(found)}}})
+        self._recipe = base
+        self.fingerprint = base.fingerprint(found) if found else base.fingerprint()     # the cache of model replies is keyed on it
+
+    @property
+    def graph(self) -> dict:
+        """A copy of the loaded graph (inputs, outputs, resources, nodes)."""
+        return self._recipe.graph
 
     def run(self, inputs: dict, *, backend: str, max_llm_calls: int | None = 2, max_tokens: int = 4096) -> dict:
-        """Run the recipe on `inputs` and return its outputs. A model call is capped (`limits.max_llm_calls`); a backend limit
-        (`llm.BackendLimitError`) is not caught here."""
-        from graphlang.grafr.metering import MeteredLLM
-        from graphlang.grafr.runtime import GraphLangRuntime
-        model = MeteredLLM(SeamLLM(backend, max_tokens), max_llm_calls, None)
-        rt = GraphLangRuntime(copy.deepcopy(self._graph), llm=model, adapter=backend, verbose=False)
-        return rt.execute(inputs)
-
-
-def _fingerprint(folder: Path, prompt: Path | None) -> str:
-    """A hash of everything a recipe is made of (its files, and the processor's own prompt): the cache of model replies is keyed on it."""
-    import hashlib
-    h = hashlib.sha256()
-    for f in sorted(p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
-        h.update(f.relative_to(folder).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
-    if prompt:
-        h.update(b"prompt\0" + prompt.read_bytes())
-    return h.hexdigest()[:16]
+        """Run the recipe on `inputs` and return its outputs. A model call is capped (`limits.max_llm_calls`; over it,
+        `graphlang.recipes.RecipeError`, a RuntimeError); a backend limit (`llm.BackendLimitError`) is raised as it is."""
+        return self._recipe.run(inputs, llm=SeamLLM(backend, max_tokens), max_llm_calls=max_llm_calls,
+                                passthrough=(llm.BackendLimitError,)).outputs
 
 
 def prompt_path(name: str) -> Path | None:
