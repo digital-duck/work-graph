@@ -10,7 +10,7 @@ How to install `workgraph`, the knowledge layer that sits beside Claude Code, an
 | git | any | `git --version` |
 | Claude Code CLI | any recent, logged in (for the `cc_cli` backend) | `claude auth status` |
 
-Python 3.10 to 3.12 comes with the conda environment in step 3. You only need the Claude Code CLI if you run the LLM pass (`--semantic`) with `cc_cli`, or if you want workgraph to act as the memory of your Claude Code sessions (step 8). The structural build (code, markdown, gaps, clones) needs no LLM at all.
+Python 3.11 or 3.12 comes with the conda environment in step 3 (3.11 is the floor: GraphLang, which runs the recipes, needs it). You only need the Claude Code CLI if you run the LLM pass (`--semantic`) with `cc_cli`, or if you want workgraph to act as the memory of your Claude Code sessions (step 8). The structural build (code, markdown, gaps, clones) needs no LLM at all.
 
 Optional tools, each for one feature:
 

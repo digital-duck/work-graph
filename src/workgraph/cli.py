@@ -146,7 +146,8 @@ def cmd_doctor(args) -> None:
     except ImportError:
         cluster = "Louvain fallback (install the `leiden` extra for Leiden)"
     rows = [
-        ("python", f"{sys.version.split()[0]} at {sys.executable}", True),
+        ("python", f"{sys.version.split()[0]} at {sys.executable}" + ("" if sys.version_info >= (3, 11) else " (workgraph needs 3.11 or newer)"),
+         sys.version_info >= (3, 11)),
         ("environment", str(prefix), not base_like),
         ("graphify", f"{md.version('graphifyy')} ({'editable fork at ' + str(gpath.parent) if editable else 'PyPI release'})", True),
         ("workgraph", md.version("workgraph"), True),

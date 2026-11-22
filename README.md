@@ -187,7 +187,7 @@ Seed nodes by keyword and (with `--semantic`) embedding, expand to their neighbo
 
 ## Tech stack
 
-Python 3.10+ (conda env), NetworkX, graphify (PyPI `graphifyy`), ruamel.yaml / PyYAML, Streamlit. Sibling libraries: [dd-llm](https://pypi.org/project/dd-llm/) (every LLM call: Claude Code subscription, Anthropic API, Bedrock, Gemini, OpenAI, Ollama, ...), [dd-embed](https://pypi.org/project/dd-embed/) (embeddings: Ollama, sentence-transformers), [GraphLang](https://github.com/digital-duck/graflang) (`graflang`, runs the recipes in `src/workgraph/recipes/`) and [zinet](https://pypi.org/project/zinet/) (drawing engines and comment-preserving YAML).
+Python 3.11+ (conda env), NetworkX, graphify (PyPI `graphifyy`), ruamel.yaml / PyYAML, Streamlit. Sibling libraries: [dd-llm](https://pypi.org/project/dd-llm/) (every LLM call: Claude Code subscription, Anthropic API, Bedrock, Gemini, OpenAI, Ollama, ...), [dd-embed](https://pypi.org/project/dd-embed/) (embeddings: Ollama, sentence-transformers), [GraphLang](https://github.com/digital-duck/graflang) (`graflang`, runs the recipes in `src/workgraph/recipes/`) and [zinet](https://pypi.org/project/zinet/) (drawing engines and comment-preserving YAML).
 
 ## Documentation
 
