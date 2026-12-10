@@ -88,3 +88,95 @@ def test_launch_errors_retry_but_timeouts_do_not(monkeypatch):
 def test_any_other_backend_goes_through_its_dd_llm_adapter():
     assert llm.complete("ping", backend="echo")                         # dd-llm's echo adapter answers without a model
     assert [c for c in llm.check_backend("echo")][0][1] is True
+
+
+# ---- readiness checks (`check_backend`) and the login probe, with nothing from this machine -------------------------------------------------------
+
+def _rows(rows):
+    return {name: (ok, detail) for name, ok, detail in rows}
+
+
+def test_the_bedrock_model_comes_from_the_environment_and_the_general_variable_wins(monkeypatch):
+    from workgraph import llm
+    for var in ("WORKGRAPH_MODEL", "GRAPHIFY_BEDROCK_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    assert llm._model("bedrock") == ""
+    monkeypatch.setenv("GRAPHIFY_BEDROCK_MODEL", "old-name-model")
+    assert llm._model("bedrock") == "old-name-model"
+    monkeypatch.setenv("WORKGRAPH_MODEL", "chosen")
+    assert llm._model("bedrock") == "chosen"
+
+
+def test_cc_cli_without_claude_on_the_path_says_how_to_fix_it(monkeypatch):
+    from workgraph import llm
+    monkeypatch.setattr(llm.shutil, "which", lambda name: None)
+    rows = _rows(llm.check_backend("cc_cli"))
+    assert rows["`claude` on PATH"][0] is False and "install Claude Code" in rows["`claude` on PATH"][1]
+    assert "subscription login" not in rows                      # no point probing a login without the program
+
+
+def test_cc_cli_reports_the_login_it_finds(monkeypatch):
+    from workgraph import llm
+    monkeypatch.setattr(llm.shutil, "which", lambda name: "/bin/claude")
+    monkeypatch.setattr(llm, "_claude_login", lambda: (True, "claude.ai / pro"))
+    rows = _rows(llm.check_backend("cc_cli"))
+    assert rows["`claude` on PATH"] == (True, "/bin/claude") and rows["subscription login"] == (True, "claude.ai / pro")
+    assert rows["billing env vars stripped for the call"][0] is True
+
+
+@pytest.mark.parametrize("status, ok, needle", [
+    ({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"}, True, "claude.ai / max"),
+    ({"loggedIn": True, "authMethod": "api_key"}, False, "not a subscription login"),
+    ({"loggedIn": False, "authMethod": "claude.ai"}, False, "not a subscription login"),
+])
+def test_the_login_probe_accepts_only_a_subscription_login(monkeypatch, status, ok, needle):
+    import json
+    import types
+    from workgraph import llm
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=json.dumps(status)))
+    got_ok, detail = llm._claude_login()
+    assert got_ok is ok and needle in detail
+
+
+@pytest.mark.parametrize("failure", [OSError("no such file"), "not json"])
+def test_the_login_probe_says_so_when_it_cannot_read_the_status(monkeypatch, failure):
+    import types
+    import subprocess
+    from workgraph import llm
+
+    def run(*a, **k):
+        if isinstance(failure, Exception):
+            raise failure
+        return types.SimpleNamespace(stdout=failure)
+    monkeypatch.setattr(subprocess, "run", run)
+    ok, detail = llm._claude_login()
+    assert ok is False and "could not read `claude auth status`" in detail
+
+
+def test_bedrock_checks_the_sdk_the_credentials_and_the_region(monkeypatch):
+    import sys
+    from workgraph import llm
+    for var in ("AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_REGION", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setitem(sys.modules, "boto3", None)             # `import boto3` fails
+    rows = _rows(llm.check_backend("bedrock"))
+    assert rows["boto3 installed"][0] is False and "pip install boto3" in rows["boto3 installed"][1]
+    assert rows["AWS credentials in env"][0] is False
+    assert rows["AWS region"] == (False, "defaults to us-east-1")
+    monkeypatch.setenv("AWS_PROFILE", "work")
+    monkeypatch.setenv("AWS_REGION", "eu-west-1")
+    rows = _rows(llm.check_backend("bedrock"))
+    assert rows["AWS credentials in env"][0] is True and rows["AWS region"] == (True, "eu-west-1")
+
+
+def test_any_other_backend_is_ready_when_its_adapter_can_be_built_and_says_why_when_not(monkeypatch):
+    from workgraph import llm
+    monkeypatch.setattr(llm, "get_adapter", lambda name: object())
+    assert _rows(llm.check_backend("ollama"))["adapter `ollama` ready"][0] is True
+
+    def boom(name):
+        raise RuntimeError("OPENAI_API_KEY is not set " + "x" * 300)
+    monkeypatch.setattr(llm, "get_adapter", boom)
+    ok, detail = _rows(llm.check_backend("openai"))["adapter `openai` ready"]
+    assert ok is False and detail.startswith("OPENAI_API_KEY is not set") and len(detail) <= 160

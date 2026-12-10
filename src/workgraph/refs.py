@@ -38,13 +38,14 @@ def load_domains(graphs_dir: Path) -> tuple[dict[str, dict], list[str]]:
     return docs, errs
 
 
-def _same_content(y: Path, j: Path) -> bool:
-    """True if the YAML holds exactly the graph in the JSON (comments and layout aside)."""
+def _compare(y: Path, j: Path) -> tuple[bool, str | None]:
+    """(same, error): `same` is True if the YAML holds exactly the graph in the JSON (comments and layout aside);
+    `error` says why the two could not be compared (then `same` is False), else None."""
     from ruamel.yaml import YAML
     try:
-        return json.loads(json.dumps(YAML(typ="safe").load(y.read_text(encoding="utf-8")))) == json.loads(j.read_text(encoding="utf-8"))
-    except Exception:
-        return False
+        return json.loads(json.dumps(YAML(typ="safe").load(y.read_text(encoding="utf-8")))) == json.loads(j.read_text(encoding="utf-8")), None
+    except Exception as e:
+        return False, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else 'no detail'}"
 
 
 def stale_notes(graphs_dir: Path, store: Store | None = None) -> list[str]:
@@ -59,8 +60,11 @@ def stale_notes(graphs_dir: Path, store: Store | None = None) -> list[str]:
         elif reg:
             if sha256(y) != reg[1]:
                 notes.append(f"{y.name}: edited since the last convert; run `workgraph utils convert {y.name}`")
-        elif y.stat().st_mtime > j.stat().st_mtime and not _same_content(y, j):
-            notes.append(f"{y.name}: newer than {j.name}; run `workgraph utils convert {y.name}`")
+        elif y.stat().st_mtime > j.stat().st_mtime:
+            same, error = _compare(y, j)
+            if not same:
+                why = f" (could not compare: {error})" if error else ""
+                notes.append(f"{y.name}: newer than {j.name}{why}; run `workgraph utils convert {y.name}`")
     return notes
 
 

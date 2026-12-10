@@ -195,3 +195,24 @@ def test_a_database_of_0_2_gets_its_layer_columns_renamed(tmp_path):
     with Store(db) as s:
         assert s.dump_node_ids(set()) == [{"uid": "u1", "id": "org:a", "domain": "org"}]
         assert s.merge_node_ids([{"uid": "u2", "id": "org:b", "domain": "org"}]) == 1
+
+
+def test_a_yaml_file_that_cannot_be_compared_says_why(tmp_path):
+    import os
+    from workgraph.refs import stale_notes
+    j, y = tmp_path / "org.json", tmp_path / "org.yaml"
+    j.write_text('{"nodes": []}')
+    y.write_text("nodes: [unclosed\n")                         # does not parse
+    os.utime(j, (1_000, 1_000)); os.utime(y, (2_000, 2_000))   # the YAML is newer
+    notes = stale_notes(tmp_path)
+    assert len(notes) == 1 and "org.yaml: newer than org.json" in notes[0] and "could not compare" in notes[0]
+
+
+def test_a_newer_yaml_with_the_same_content_is_not_stale(tmp_path):
+    import os
+    from workgraph.refs import stale_notes
+    j, y = tmp_path / "org.json", tmp_path / "org.yaml"
+    j.write_text('{"nodes": []}')
+    y.write_text("nodes: []\n")
+    os.utime(j, (1_000, 1_000)); os.utime(y, (2_000, 2_000))
+    assert stale_notes(tmp_path) == []

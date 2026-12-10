@@ -165,3 +165,35 @@ def test_migrate_rewrites_old_pack_names(tmp_path):
         "area: develop   # default\nprojects:\n  - {name: a, path: a, area: develop}\n  - {name: b, path: b, area: research}\n"
     assert rename_old_process("target: process:sdlc") == "target: process:develop"
     assert rename_old_packs("area: publishing") == "area: publish" and rename_old_process("process:publishing") == "process:publish"
+
+
+# ---- area-packs spec scenarios ---------------------------------------------------------------------------------------------------------------------------
+
+def test_a_pack_in_the_custom_folder_wins_over_the_built_in_one(tmp_path):
+    from workgraph import paths
+    paths.custom_areas_dir().mkdir(parents=True)
+    (paths.custom_areas_dir() / "develop.yaml").write_text("area: develop\nlabel: Mine\nstages: [{id: a, label: A}]\n", encoding="utf-8")
+    d = Area.load("develop")
+    assert d.label == "Mine" and list(d.stages) == ["a"]
+
+
+def test_an_unknown_area_name_lists_the_available_ones():
+    with pytest.raises(ValueError, match="unknown area 'nope'") as e:
+        Area.load("nope")
+    assert "develop" in str(e.value) and "research" in str(e.value)
+
+
+def test_a_legacy_area_name_warns_once_however_often_it_is_used(capsys):
+    from workgraph import area
+    area._WARNED.clear()
+    for _ in range(3):
+        assert Area.load("sdlc").name == "develop"
+    err = capsys.readouterr().err
+    assert err.count("now `develop`") == 1 and "workgraph utils migrate" in err
+
+
+def test_loading_a_pack_with_an_unknown_stage_in_an_expectation_raises_naming_pack_and_stage(tmp_path):
+    f = tmp_path / "mine.yaml"
+    f.write_text("area: mine\nstages: [{id: a}]\nexpectations:\n  - {stage: zzz, needs: x, message: m}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[mine\].*unknown stage 'zzz'"):
+        Area.load(f)

@@ -296,13 +296,14 @@ def _walk_key(obj, key):
             yield from _walk_key(v, key)
 
 
-def _shipped_error_codes() -> set[str]:
+def _shipped_error_codes() -> tuple[set[str], str | None]:
+    """(the error codes GraphLang ships, None) or (an empty set, why they could not be read)."""
     try:
         import graphlang
         raw = yaml.safe_load((Path(graphlang.__file__).parent / "graflang.errors.yaml").read_text(encoding="utf-8")) or {}
-        return {str(e["code"]) for e in raw.get("errors", []) if isinstance(e, dict) and "code" in e}
-    except Exception:       # GraphLang missing or its catalogue unreadable: every code used must then be defined in the project
-        return set()
+        return {str(e["code"]) for e in raw.get("errors", []) if isinstance(e, dict) and "code" in e}, None
+    except Exception as e:       # GraphLang missing or its catalogue unreadable: every code used must then be defined in the project
+        return set(), f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else 'no detail'}"
 
 
 KIND_WORD = {"prompts": "prompt", "procedures": "procedure", "policies": "policy", "parts": "part"}
@@ -324,7 +325,10 @@ def p_graflang(project: Project, files: list[Path], proc: Processor) -> dict:
     out = _empty()
     graphs = [f for f in files if f.name.endswith(".graph.yaml")]
     graph_dirs = {f.parent for f in graphs}
-    shipped, made = _shipped_error_codes(), set()
+    (shipped, catalogue_problem), made = _shipped_error_codes(), set()
+    if catalogue_problem and files:
+        out["warnings"].append(f"GraphLang's shipped error catalogue was not loaded ({catalogue_problem}); "
+                               "every error code a graph uses must be defined in this project")
 
     def node(rel: str, kind: str, label: str, summary: str = "", doc_id: str | None = None, key: str | None = None) -> str:
         nid = "graf_" + make_id(key or rel)

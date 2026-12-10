@@ -33,7 +33,7 @@ steps: []
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     import workgraph.processors as P
-    monkeypatch.setattr(P, "_shipped_error_codes", lambda: {"E_SHIPPED"})
+    monkeypatch.setattr(P, "_shipped_error_codes", lambda: ({"E_SHIPPED"}, None))
     p = tmp_path / "proj"
     for d in ("prompts", "policies", "procs", "check", "tools", "other", "build", "tests"):
         (p / d).mkdir(parents=True)
@@ -106,3 +106,27 @@ def test_the_research_pack_lists_it_too_and_a_pack_without_it_gets_no_recipe_nod
     assert any(d.get("kind") == "recipe" for _, d in M.nodes(data=True))
     _, M, _ = build(project, tmp_path, area="publish")                  # publish does not list the processor: opt-in
     assert not any(d.get("kind") in ("recipe", "part") for _, d in M.nodes(data=True))
+
+
+def test_an_unreadable_error_catalogue_is_a_warning_and_the_build_completes(project, tmp_path, monkeypatch):
+    import workgraph.processors as P
+    monkeypatch.setattr(P, "_shipped_error_codes", lambda: (set(), "ImportError: No module named 'graphlang'"))
+    _, M, warnings = build(project, tmp_path)
+    notes = [w for w in warnings if "shipped error catalogue was not loaded" in w]
+    assert len(notes) == 1 and "No module named 'graphlang'" in notes[0] and notes[0].startswith("p: ")
+    assert any(d.get("kind") == "recipe" for _, d in M.nodes(data=True))     # the build still produced the graph
+    assert "raises: E_SHIPPED" in " ".join(warnings)                       # and the code only GraphLang defines is now unresolved
+
+
+def test_a_readable_catalogue_adds_no_warning(project, tmp_path):
+    _, _, warnings = build(project, tmp_path)
+    assert not [w for w in warnings if "shipped error catalogue" in w]
+
+
+def test_shipped_error_codes_says_why_it_failed(monkeypatch):
+    import sys
+    import workgraph.processors as P
+    monkeypatch.setitem(sys.modules, "graphlang", None)        # makes `import graphlang` fail
+    codes, problem = P._shipped_error_codes()
+    assert codes == set()
+    assert problem is not None and problem.startswith(("ModuleNotFoundError", "ImportError"))

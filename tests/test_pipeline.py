@@ -101,3 +101,36 @@ def test_backend_resolution_order(monkeypatch):
     assert resolve_backend("claude-cli", "ollama", "gemini") == "claude-cli"  # explicit beats env
     with pytest.raises(ValueError, match="unknown LLM backend"):
         resolve_backend("nope")
+
+
+def test_every_node_is_owned_including_the_stubs_graphify_adds_for_unresolved_imports(tmp_path):
+    (tmp_path / "p" / "src").mkdir(parents=True)
+    (tmp_path / "p" / "src" / "app.py").write_text("import os\nimport fastapi\n\n\ndef run():\n    return os.getcwd()\n")
+    M, _, _ = build_workspace(_ws(tmp_path, ["p"]))
+    knowledge = [d for _, d in M.nodes(data=True) if d.get("kind") not in ("stage", "process")]   # the pack's own nodes belong to no project
+    assert knowledge and all(d.get("kind") and d.get("project") and d.get("area") for d in knowledge)
+    assert any(d["kind"] == "external" and d["project"] == "p" for _, d in M.nodes(data=True))
+
+
+def test_stage_and_project_nodes_are_left_out_of_the_communities():
+    M, communities, _ = build_workspace(Workspace.load(EX / "workspace.yaml"))
+    clustered = {n for members in communities.values() for n in members}
+    assert clustered and not any(M.nodes[n]["kind"] in ("stage", "project") for n in clustered)
+
+
+def test_an_unknown_stage_tag_is_dropped_and_reported(tmp_path):
+    from workgraph.area import Area, Project
+    from workgraph.pipeline import _tag
+    project, warnings = Project("p", tmp_path, Area.load("develop")), []
+    ex = {"nodes": [{"id": "n", "label": "n", "source_file": "notes.md", "stages": ["bogus", "spec"]}], "edges": []}
+    node = next(n for n in _tag(project, ex, warnings)["nodes"] if n["id"] == "p:n")
+    assert "bogus" not in node["stages"] and "spec" in node["stages"]
+    assert len(warnings) == 1 and "notes.md" in warnings[0] and "'bogus'" in warnings[0] and "'develop'" in warnings[0]
+
+
+def test_nodes_of_an_area_outside_the_workspace_never_yield_gaps():
+    import networkx as nx
+    ws = Workspace.load(EX / "acme-shop" / "workspace.yaml")
+    M = nx.MultiDiGraph()
+    M.add_node("org:team", kind="requirement", project="p", area="org", stages=["spec"], label="team")   # a domain node: no area pack
+    assert find_gaps(M, ws) == []

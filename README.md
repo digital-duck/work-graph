@@ -260,7 +260,7 @@ src/workgraph/
   analyze.py       # gap analysis from a pack's expectations
   viz.py           # workgraph's style and node selection for zinet's drawing engines
   migrate.py       # utils migrate: 0.2.x -> 0.3.0 words; graph.json format version
-  cli.py
+  cli/             # the command line: build.py, explore.py, tools.py (utils), home.py, shared _common.py
 examples/          # acme-shop (develop), plant-waterer (develop, hardware and software), rq-demo (research), workspace.yaml (both)
 ```
 

@@ -80,7 +80,7 @@ backend, the JavaScript frontend and the process stages as separate clusters.
 
 - `src/workgraph/viz.py`: `workgraph_style()`, `select()` (predicates over zinet's) and `render()`. No UI imports. The engines, the
   `ENGINES` registry and the bundled Cytoscape.js now live in zinet (`zinet.vis`, shared with GraphLang); see its README.
-- `cli.py::cmd_viz`: the `viz` command. `ui/streamlit/app.py::map_tab`: the Map tab.
+- `cli/explore.py::cmd_viz`: the `viz` command. `ui/streamlit/app.py::map_tab`: the Map tab.
 - `tests/test_viz.py`: selection rules, every engine's output, the CLI.
 
 Adding an engine means adding one function and one registry entry; the CLI's `--engine` choices list is the only

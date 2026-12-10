@@ -47,7 +47,7 @@ semantic = []    # same: sentence-transformers is a default dependency now
 viz = ["zinet[pyvis]>=0.2.3"]
 bedrock = ["dd-llm[bedrock]>=0.2.0"]
 leiden = ["graspologic; python_version < '3.13'"]
-dev = ["pytest"]
+dev = ["pytest", "pytest-cov"]
 
 [project.scripts]
 workgraph = "workgraph.cli:main"
