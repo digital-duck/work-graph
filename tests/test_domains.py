@@ -216,3 +216,94 @@ def test_a_newer_yaml_with_the_same_content_is_not_stale(tmp_path):
     y.write_text("nodes: []\n")
     os.utime(j, (1_000, 1_000)); os.utime(y, (2_000, 2_000))
     assert stale_notes(tmp_path) == []
+
+
+# --- schema: the structural errors, one message each
+
+@pytest.mark.parametrize("doc, fragment", [
+    (["not", "a", "mapping"], "top level must be a mapping"),
+    ({**_doc(), "schema": "workgraph/1"}, "`schema` must be"),
+    ({"schema": "workgraph/2", "domain": "org", "nodes": {}, "edges": []}, "`nodes` must be a list"),
+    ({"schema": "workgraph/2", "domain": "org", "nodes": [], "edges": None}, "`edges` must be a list"),
+    (_doc(nodes=[{"kind": "team"}, "text"]), "needs a string `id`"),
+    (_doc(nodes=[{"id": "org:a", "kind": "team", "uid": "aaaaaaaa"}, {"id": "org:b", "kind": "team", "uid": "aaaaaaaa"}]), "duplicate uid aaaaaaaa"),
+    (_doc(edges=[{"source": "org:a", "relation": "part_of"}]), "needs string `source`, `target` and `relation`"),
+    (_doc(edges=[{"source": "repo-a", "target": "repo-b", "relation": "part_of"}]), "`part_of` joins nodes of one domain"),
+    (_doc(edges=[{"source": "org:a", "target": "org:b", "relation": "part_of"}, {"source": "org:b", "target": "org:a", "relation": "part_of"}]), "cycle"),
+])
+def test_schema_names_each_structural_error(doc, fragment):
+    errs = validate_domain(doc, "f.json")
+    assert any(fragment in e for e in errs), errs
+    assert all(e.startswith("f.json") for e in errs)
+
+
+# --- refs: uids and the registered-hash notes
+
+def _two_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKGRAPH_HOME", str(tmp_path / "h"))
+    g = tmp_path / "graphs"
+    g.mkdir()
+    a = _doc(nodes=[{"id": "org:a", "kind": "team", "uid": "aaaaaaaa"}, {"id": "org:b", "kind": "team"}, {"id": "org:c", "kind": "team"}])
+    (g / "org.json").write_text(json.dumps(a))
+    p = _doc("product", nodes=[{"id": "product:x", "kind": "product", "uid": "bbbbbbbb"}])
+    (g / "product.json").write_text(json.dumps(p))
+    return g
+
+
+def test_assign_uids_fills_only_the_missing_ones_and_only_where_needed(tmp_path, monkeypatch):
+    from workgraph.refs import assign_uids, missing_uids, load_domains
+    g = _two_files(tmp_path, monkeypatch)
+    product_before = (g / "product.json").read_text()
+    docs, _ = load_domains(g)
+    assert len(missing_uids(docs)) == 2
+    assert assign_uids(g) == 2
+    docs, _ = load_domains(g)
+    org = {n["id"]: n["uid"] for n in docs["org.json"]["nodes"]}
+    assert org["org:a"] == "aaaaaaaa" and len(set(org.values())) == 3                 # the existing uid is kept, new ones are distinct
+    assert (g / "product.json").read_text() == product_before                           # a file with nothing to add is not rewritten
+    assert assign_uids(g) == 0 and missing_uids(docs) == []                             # idempotent
+
+
+def test_registered_files_are_judged_by_hash_not_by_time(tmp_path, monkeypatch):
+    from workgraph.refs import stale_notes
+    monkeypatch.setenv("WORKGRAPH_HOME", str(tmp_path / "h"))
+    g = tmp_path / "graphs"
+    g.mkdir()
+    (g / "org.json").write_text(json.dumps(_doc(nodes=[{"id": "org:a", "kind": "team"}])))
+    with Store(paths.store_path()) as st:
+        json_to_yaml(g / "org.json", g / "org.yaml", st)
+        assert stale_notes(g, st) == []                                                  # converted and untouched
+        (g / "org.yaml").write_text((g / "org.yaml").read_text() + "# a note\n")
+        notes = stale_notes(g, st)
+        assert len(notes) == 1 and "edited since the last convert" in notes[0] and "org.yaml" in notes[0]
+        (g / "org.json").unlink()
+        assert "no org.json" in stale_notes(g, st)[0]                                    # a missing JSON wins over the hash
+
+
+def test_a_domain_file_may_not_redefine_a_node(tmp_path, monkeypatch):
+    from workgraph.refs import merge_domains
+    g = _two_files(tmp_path, monkeypatch)
+    (g / "extra.json").write_text(json.dumps(_doc(nodes=[{"id": "org:a", "kind": "team"}])))
+    ws = Workspace([], g)
+    import networkx as nx
+    problems = merge_domains(nx.MultiDiGraph(), ws)
+    assert any("org:a is already defined in" in p for p in problems)
+
+
+def test_a_new_uid_never_repeats_one_already_taken(tmp_path, monkeypatch):
+    import secrets
+    from workgraph import refs
+    g = _two_files(tmp_path, monkeypatch)
+    offered = iter(["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd"])                  # the first two are taken already
+    monkeypatch.setattr(secrets, "token_hex", lambda n: next(offered))
+    assert refs.assign_uids(g) == 2
+    docs, _ = refs.load_domains(g)
+    assert [n["uid"] for n in docs["org.json"]["nodes"]] == ["aaaaaaaa", "cccccccc", "dddddddd"]
+
+
+def test_descendants_of_a_node_with_no_parts_is_the_node_itself():
+    import networkx as nx
+    from workgraph import refs
+    parents = nx.DiGraph([("org:a/b", "org:a")])
+    assert refs._descendants(parents, "org:a") == ["org:a", "org:a/b"]
+    assert refs._descendants(parents, "org:z") == ["org:z"]
