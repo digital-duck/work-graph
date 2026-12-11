@@ -87,3 +87,16 @@ def test_the_command_prints_the_report_and_exits_nonzero_unless_grounded(graph, 
 def test_a_missing_graph_says_to_build_first(monkeypatch):
     with pytest.raises(SystemExit, match="workgraph build"):
         main(["ask", Q])
+
+
+@pytest.mark.parametrize("failure, message", [
+    (llm.BackendLimitError("session limit reached"), "workgraph: session limit reached; try again later"),
+    (RuntimeError("the recipe stopped"), "workgraph: the question was not answered: the recipe stopped"),
+])
+def test_a_model_that_stops_ends_the_command_with_a_plain_message(graph, monkeypatch, failure, message):
+    def stop(prompt, **kw):
+        raise failure
+    monkeypatch.setattr(llm, "complete", stop)
+    with pytest.raises(SystemExit) as e:
+        main(["ask", Q])
+    assert str(e.value) == message
