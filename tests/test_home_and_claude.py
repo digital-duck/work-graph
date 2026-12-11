@@ -170,3 +170,127 @@ def test_custom_area_pack_is_found_by_name_and_wins_over_builtin(tmp_path):
     assert Area.load("mine").name == "mine"
     (paths.custom_areas_dir() / "sdlc.yaml").write_text(src, encoding="utf-8")
     assert Area.load("sdlc").name == "research"
+
+
+# --- Claude Code hooks: the edges (src/workgraph/claude_code.py)
+
+def _write_graph(nodes, edges=(), fmt=None):
+    import networkx as nx
+    from workgraph.migrate import FORMAT
+    M = nx.MultiDiGraph(workgraph_format=FORMAT if fmt is None else fmt)
+    for n, d in nodes:
+        M.add_node(n, **d)
+    for u, v, d in edges:
+        M.add_edge(u, v, **d)
+    paths.out_dir().mkdir(parents=True, exist_ok=True)
+    (paths.out_dir() / "graph.json").write_text(json.dumps(nx.node_link_data(M, edges="edges")))
+
+
+def test_git_failures_fall_back_to_the_folder_itself(tmp_path, monkeypatch):
+    def no_git(*a, **k):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(claude_code.subprocess, "run", no_git)
+    assert claude_code._git(str(tmp_path), "status") == ""
+    assert claude_code.project_root(str(tmp_path)) == tmp_path.resolve()          # no git: the folder is the project
+    assert claude_code.project_root(str(tmp_path / "missing")) is None             # not a folder at all
+
+
+def test_project_name_is_none_before_anything_is_tracked(tmp_path):
+    assert claude_code._project_name(tmp_path) is None
+
+
+def test_a_running_build_is_not_started_twice(monkeypatch):
+    import os
+    started = []
+    monkeypatch.setattr(claude_code.subprocess, "Popen", lambda *a, **k: started.append(1))
+    paths.out_dir().mkdir(parents=True)
+    lock = paths.out_dir() / ".build.lock"
+    lock.write_text(str(os.getpid()))                                              # a live process
+    assert claude_code.build_running() is True
+    claude_code.rebuild_in_background()
+    assert started == []
+    lock.write_text("not a pid")
+    assert claude_code.build_running() is False
+
+
+def test_the_summary_says_when_there_is_no_graph_or_an_old_one(tmp_path, monkeypatch):
+    rebuilt = []
+    monkeypatch.setattr(claude_code, "rebuild_in_background", lambda: rebuilt.append(1))
+    init_home()
+    assert "no graph built yet" in claude_code.context_summary("p")
+    _write_graph([("old", {"layer": "repo", "project": "p"})], fmt=1)       # an old graph: no format mark and the old `layer` key
+    assert "built by an older workgraph" in claude_code.context_summary("p") and rebuilt == [1]
+
+
+def test_the_summary_says_when_the_project_is_not_in_the_build_yet():
+    init_home()
+    _write_graph([("project:other", {"kind": "project", "project": "other"})])
+    out = claude_code.context_summary("p")
+    assert out.splitlines()[0].startswith("[workgraph] memory for project p") and "not in the last build yet" in out
+
+
+def test_the_summary_lists_gaps_items_product_and_earlier_sessions(tmp_path, monkeypatch):
+    import time
+    from workgraph import analyze
+    track_project(tmp_path)
+    name = claude_code._project_name(tmp_path.resolve())
+    _write_graph(
+        [(f"{name}:r{i}", {"kind": "requirement", "project": name, "stages": ["spec"], "label": f"R{i}"}) for i in range(3)]
+        + [(f"{name}:item", {"kind": "task", "project": name, "stages": ["build"], "label": "wire it", "origin": "llm", "status": "open"}),
+           (f"project:{name}", {"kind": "project", "project": name, "label": name}),
+           ("product:shop", {"kind": "product", "domain": "product", "label": "Shop"}),
+           ("org:team", {"kind": "team", "domain": "org", "label": "Team A"}),
+           ("process:develop", {"kind": "process", "domain": "process", "label": "Develop"})],
+        [(f"project:{name}", "product:shop", {"relation": "belongs_to"}), ("product:shop", "org:team", {"relation": "owned_by"}),
+         ("product:shop", "process:develop", {"relation": "follows"})])
+    monkeypatch.setattr(analyze, "find_gaps", lambda M, ws: [{"project": name, "label": f"R{i}", "message": "no design"} for i in range(10)])
+    with claude_code._store() as st:
+        st.session_import("s1", name, str(tmp_path), "main", time.time() - 60, time.time(), ["a.py", "b.py", "c.py", "d.py", "e.py"], "Fix it")
+    out = claude_code.context_summary(name)
+    assert "Gaps (10):" in out and "... 2 more (run `workgraph gaps`)" in out and out.count("no design") == 8
+    assert "Open work items (1):" in out and "[task] wire it" in out
+    assert "Product: Shop; owner: Team A; process: Develop" in out
+    assert 'Earlier session' in out and '"Fix it"' in out and "5 files changed (a.py, b.py, c.py, d.py...)" in out
+
+
+def test_a_failing_gap_check_never_breaks_the_summary(tmp_path, monkeypatch):
+    from workgraph import analyze
+    track_project(tmp_path)
+    name = claude_code._project_name(tmp_path.resolve())
+    _write_graph([(f"{name}:x", {"kind": "requirement", "project": name, "stages": ["spec"], "label": "X"})])
+    monkeypatch.setattr(analyze, "find_gaps", lambda M, ws: 1 / 0)
+    out = claude_code.context_summary(name)
+    assert "Artifacts by stage: spec 1" in out and "Gaps" not in out
+
+
+def test_session_start_survives_a_store_that_cannot_open_and_session_end_needs_no_start(tmp_path, monkeypatch):
+    r = _repo(tmp_path)
+    monkeypatch.setattr(claude_code, "rebuild_in_background", lambda: None)
+    assert claude_code.handle("session-end", json.dumps({"session_id": "never-started", "cwd": str(r)})) == ""
+    def broken():
+        raise OSError("database is locked")
+    monkeypatch.setattr(claude_code, "_store", broken)
+    assert claude_code.handle("session-start", json.dumps({"session_id": "s", "cwd": str(r)})) == ""     # a hook never raises
+    assert claude_code.handle("session-end", json.dumps({"session_id": "s", "cwd": str(r)})) == ""
+
+
+def test_a_tracked_workspace_does_not_name_a_folder_it_does_not_hold(tmp_path):
+    track_project(tmp_path)
+    (tmp_path.parent / "elsewhere").mkdir(exist_ok=True)
+    assert claude_code._project_name((tmp_path.parent / "elsewhere").resolve()) is None
+    assert claude_code._project_name(tmp_path.resolve()) == tmp_path.name
+
+
+def test_a_store_that_cannot_open_only_drops_the_session_lines_from_the_summary(tmp_path, monkeypatch):
+    track_project(tmp_path)
+    name = claude_code._project_name(tmp_path.resolve())
+    _write_graph([(f"{name}:x", {"kind": "requirement", "project": name, "stages": ["spec"], "label": "X"})])
+    def broken():
+        raise OSError("locked")
+    monkeypatch.setattr(claude_code, "_store", broken)
+    out = claude_code.context_summary(name)
+    assert "Artifacts by stage: spec 1" in out and "Earlier session" not in out
+
+
+def test_session_end_in_the_home_folder_does_nothing():
+    assert claude_code.handle("session-end", json.dumps({"session_id": "s", "cwd": str(paths.home())})) == ""

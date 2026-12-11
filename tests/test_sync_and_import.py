@@ -554,3 +554,138 @@ def test_a_failing_git_command_is_reported_with_its_arguments(tmp_path):
     with pytest.raises(syncing.SyncError, match="git rev-parse --verify nope failed"):
         syncing._git(["rev-parse", "--verify", "nope"], tmp_path)
     assert syncing._git(["rev-parse", "--verify", "nope"], tmp_path, check=False).returncode != 0
+
+
+# --- Claude Code import: odd and unreadable input (src/workgraph/claude_import.py)
+
+def _slug_dir(tmp_path, monkeypatch, project: Path):
+    cd = tmp_path / "claude"
+    monkeypatch.setenv("WORKGRAPH_CLAUDE_DIR", str(cd))
+    d = cd / "projects" / ci.slug(project)
+    d.mkdir(parents=True)
+    return d
+
+
+def _line(**kw):
+    return json.dumps(kw)
+
+
+def test_memory_with_broken_front_matter_still_becomes_a_node(tmp_path, monkeypatch):
+    from workgraph.area import Project, Area
+    project = tmp_path / "p"
+    project.mkdir()
+    d = _slug_dir(tmp_path, monkeypatch, project)
+    (d / "memory").mkdir()
+    (d / "memory" / "bad.md").write_text("---\nname: [unclosed\n---\nbody\n")                  # YAML that does not parse
+    (d / "memory" / "list.md").write_text("---\n- just\n- a list\n---\nbody\n")                 # parses, but is not a mapping
+    (d / "memory" / "plain.md").write_text("no front matter at all\n")
+    out = ci.p_claude_memory(Project("p", project, Area.load("develop")), [], None)
+    assert sorted(n["label"] for n in out["nodes"]) == ["memory: bad", "memory: list", "memory: plain"]
+    assert ci.parse_memory("---\nname: x\ntype: feedback\n---\n") == {"name": "x", "description": None, "type": "feedback"}
+
+
+def test_a_project_without_memory_has_no_memory_nodes(tmp_path, monkeypatch):
+    from workgraph.area import Project, Area
+    monkeypatch.setenv("WORKGRAPH_CLAUDE_DIR", str(tmp_path / "none"))
+    out = ci.p_claude_memory(Project("p", tmp_path, Area.load("develop")), [], None)
+    assert out["nodes"] == []
+
+
+def test_a_session_file_with_junk_lines_keeps_only_what_it_can_read(tmp_path):
+    f = tmp_path / "s.jsonl"
+    f.write_text("\n".join([
+        "not json at all", "[1, 2, 3]",                                                               # a line that is not an object
+        _line(type="user", timestamp="not a date", gitBranch="main"),                                   # a time that does not parse
+        _line(type="assistant", timestamp="2026-10-01T10:00:00Z", message={"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": str(tmp_path / "in.py")}},
+            {"type": "tool_use", "name": "Write", "input": {"file_path": "/elsewhere/out.py"}},          # outside the project: kept as given
+            {"type": "tool_use", "name": "NotebookEdit", "input": {"notebook_path": str(tmp_path / "n.ipynb")}},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": str(tmp_path / "read.py")}},     # reading is not changing
+            {"type": "text", "text": "SECRET"}, "loose string"]}),
+        _line(type="assistant", timestamp="2026-10-01T11:00:00Z", message="a plain string"),
+        _line(type="ai-title", aiTitle="T" * 300)]) + "\n")
+    meta = ci.read_session(f, tmp_path, with_titles=True)
+    assert meta["changed"] == ["in.py", "/elsewhere/out.py", "n.ipynb"] and meta["branch"] == "main"
+    assert meta["ended"] - meta["started"] == 3600 and len(meta["title"]) == 120
+    assert ci.read_session(f, tmp_path)["title"] == ""                                                   # titles only on request
+    assert "SECRET" not in json.dumps(meta)
+
+
+def test_a_session_with_no_usable_time_or_that_cannot_be_read_is_skipped(tmp_path):
+    empty = tmp_path / "e.jsonl"
+    empty.write_text(_line(type="user", message={"content": "hi"}) + "\n")
+    assert ci.read_session(empty, tmp_path) is None
+    assert ci.read_session(tmp_path / "missing.jsonl", tmp_path) is None
+    assert ci._ts(None) is None and ci._ts("garbage") is None
+
+
+def test_scan_finds_the_folder_from_the_session_or_from_the_slug(tmp_path, monkeypatch):
+    real = tmp_path / "real-proj"
+    real.mkdir()
+    d = _slug_dir(tmp_path, monkeypatch, real)
+    (d / "a.jsonl").write_text("not json\n" + _line(cwd=str(real)) + "\n")                       # the cwd line is found past a bad one
+    other = d.parent / "-gone-nowhere-at-all"
+    other.mkdir()
+    (other / "b.jsonl").write_text(_line(cwd="/gone/nowhere/at/all") + "\n")
+    unreadable = d.parent / ci.slug(tmp_path / "second")
+    (tmp_path / "second").mkdir()
+    unreadable.mkdir()
+    (unreadable / "c.jsonl").mkdir()                                                             # a folder named like a session: cannot be read
+    found = {f.slug: f for f in ci.scan()}
+    assert found[d.name].path == real and found["-gone-nowhere-at-all"].path is None
+    assert found[unreadable.name].path == (tmp_path / "second")                                  # no cwd in any file: decoded from the slug
+    assert ci._first_cwd([tmp_path / "does-not-exist.jsonl"]) is None
+    assert ci.scan(tmp_path / "no-such-folder") == []
+
+
+def test_plan_names_why_a_folder_is_not_tracked(tmp_path, monkeypatch):
+    monkeypatch.setattr(ci, "TEMP_PREFIXES", ("/tmp/x",))                                           # pytest's own folders live under /tmp
+    outer, inner = tmp_path / "outer", tmp_path / "outer" / "inner"
+    inner.mkdir(parents=True)
+    found = [ci.Found("a", outer, 0), ci.Found("b", inner, 0), ci.Found("c", None, 0), ci.Found("d", Path.home(), 0),
+             ci.Found("e", Path("/tmp/x"), 0)]
+    ci.plan(found, tracked=set())
+    assert [f.action for f in found] == ["track", "skip: inside another project (use --include-nested)", "skip: folder no longer exists",
+                                         "skip: home or temporary folder", "skip: home or temporary folder"]
+    ci.plan(found, tracked={outer.resolve()}, include_nested=True)
+    assert [f.action for f in found][:2] == ["already tracked", "track"]
+    (inner / ci.NESTED_OK_MARKER).write_text("")
+    assert ci.plan(found, tracked=set())[1].action == "track"                                      # an opt-in marker inside the folder
+
+
+def test_import_counts_tracked_folders_and_sessions_and_never_stores_text(tmp_path, monkeypatch):
+    project = tmp_path / "p"
+    project.mkdir()
+    sess = tmp_path / "s.jsonl"
+    sess.write_text(_line(type="user", timestamp="2026-10-01T10:00:00Z", message={"content": "PRIVATE WORDS"}) + "\n")
+    found = [ci.Found("p", project, 0, [sess, tmp_path / "unreadable.jsonl"], "track"), ci.Found("q", None, 0, [sess], "skip: folder no longer exists")]
+    tracked = []
+    monkeypatch.setenv("WORKGRAPH_HOME", str(tmp_path / "h"))
+    with Store(paths.store_path()) as st:
+        rep = ci.import_claude(st, found, track=lambda p: tracked.append(p) or True)
+        dump = json.dumps(st.dump_sessions())
+    assert rep == {"tracked": 1, "sessions": 1} and tracked == [project] and "PRIVATE" not in dump
+
+
+def test_a_memory_entry_that_cannot_be_read_is_left_out(tmp_path, monkeypatch):
+    from workgraph.area import Project, Area
+    project = tmp_path / "p"
+    project.mkdir()
+    d = _slug_dir(tmp_path, monkeypatch, project)
+    (d / "memory" / "folder.md").mkdir(parents=True)                                              # reading it raises an OSError
+    (d / "memory" / "ok.md").write_text("---\nname: ok\n---\n")
+    out = ci.p_claude_memory(Project("p", project, Area.load("develop")), [], None)
+    assert [n["label"] for n in out["nodes"]] == ["memory: ok"]
+
+
+def test_the_session_cwd_is_only_looked_for_in_the_first_lines(tmp_path):
+    f = tmp_path / "long.jsonl"
+    f.write_text("\n".join(["{}"] * 450 + [_line(cwd="/too/late")]) + "\n")
+    assert ci._first_cwd([f]) is None
+
+
+def test_a_slug_cannot_be_decoded_when_a_folder_cannot_be_listed(monkeypatch):
+    def denied(path):
+        raise PermissionError(path)
+    monkeypatch.setattr(ci.os, "scandir", denied)
+    assert ci.decode_slug("-any-folder") is None
