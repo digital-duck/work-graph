@@ -73,3 +73,11 @@ Pipeline (`src/workgraph/pipeline.py::build_workspace`): for each project in a `
 **Progress** (`progress.py`): `build_workspace(..., progress=Progress())` prints per-project and per-phase progress to stderr and collects timings; the default is a no-op `NullProgress`, so library use and tests are silent. `processors.walk_project` must keep passing graphify's `_cache` to `_is_ignored` (without it a scan of a mid-size project takes 30 s instead of 6).
 
 Further docs: `docs/GUIDE/Setup.md` (install, backends, troubleshooting), `docs/GUIDE/User-Guide.md` (workspace files, linking conventions, customizing packs) and `docs/GUIDE/Tutorial.md` (hands-on walk-through).
+
+## OpenSpec
+
+OpenSpec specs and changes for this repo live in the shared `graph-store` store (`~/openspec/graph-store`), not in this repo; `openspec/config.yaml` holds only the pointer. Use the `graph-store` skill (or the store README) for the rules. The ones that matter most:
+
+- Changes are named `work-graph__<kebab-change>` (two underscores), and capabilities `work-graph/<capability>`. `openspec list` shows every repo's changes, so ignore the ones with another prefix.
+- Do not edit the store's `config.yaml` for work-graph alone; it applies to every repo. Put work-graph-specific constraints in this file.
+- Commit and push the store first, then this repo; OpenSpec never pulls or pushes. Name the change in code commits and docs, never a local path.
