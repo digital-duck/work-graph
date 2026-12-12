@@ -124,10 +124,24 @@ def test_graph_resources_outside_the_project_or_missing_are_named_in_a_warning(t
     assert any(n["kind"] == "prompt" and n["source_file"] == "p.tmpl" for n in out["nodes"])      # a prompt that is not a document becomes a node
 
 
-@pytest.mark.xfail(strict=True, reason="found by this change: a layer node that is not a mapping crashes GraphLang's validate (AttributeError) instead of "
-                   "becoming a warning, so one malformed *.arch.yaml aborts the whole build; to fix in a follow-up change")
-def test_a_layer_node_that_is_not_a_mapping_is_a_warning_not_a_crash(tmp_path):
+@pytest.mark.parametrize("layers", [
+    '[{id: apps, rank: 1, nodes: ["not a mapping", {id: ok}]}]',                      # a node
+    '["not a mapping", {id: apps, rank: 1, nodes: [{id: ok}]}]',                      # a layer
+    '[{id: apps, rank: 1, groups: ["not a mapping", {id: g, nodes: [{id: ok}]}]}]',   # a group
+], ids=["node", "layer", "group"])
+def test_a_malformed_architecture_graph_is_a_warning_not_a_crash(tmp_path, layers):
     p = project(tmp_path)
-    (p.path / "odd.arch.yaml").write_text("arch: 1\nname: odd\nlayers:\n  - {id: apps, rank: 1, nodes: [\"not a mapping\", {id: ok}]}\nedges: []\n")
+    (p.path / "odd.arch.yaml").write_text(f"arch: 1\nname: odd\nlayers: {layers}\nedges: []\n")
     out = processors.p_arch(p, [p.path / "odd.arch.yaml"], Processor("arch", "arch"))
     assert [n["label"] for n in out["nodes"] if n["kind"] == "component"] == ["ok"]
+    assert sum(w.startswith("odd.arch.yaml: the architecture check could not run (") for w in out["warnings"]) <= 1
+
+
+def test_a_failing_architecture_check_is_one_warning_naming_the_cause(tmp_path, monkeypatch):
+    import graphlang.grafu.arch2mmd as a2m
+    monkeypatch.setattr(a2m, "validate", lambda data: 1 / 0)
+    p = project(tmp_path)
+    (p.path / "ok.arch.yaml").write_text(ARCH)
+    out = processors.p_arch(p, [p.path / "ok.arch.yaml"], Processor("arch", "arch"))
+    assert out["warnings"] == ["ok.arch.yaml: the architecture check could not run (ZeroDivisionError: division by zero)"]
+    assert len([n for n in out["nodes"] if n["kind"] == "component"]) == 2

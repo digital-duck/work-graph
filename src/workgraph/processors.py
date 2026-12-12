@@ -466,15 +466,19 @@ def p_arch(project: Project, files: list[Path], proc: Processor) -> dict:
             out["warnings"].append(f"{rel}: not an architecture graph (needs `arch: 1`)")
             continue
         if _validate:
-            errors, _ = _validate(data)
-            out["warnings"] += [f"{rel}: {e}" for e in errors]
+            try:
+                errors, _ = _validate(data)
+                out["warnings"] += [f"{rel}: {e}" for e in errors]
+            except Exception as e:           # GraphLang's check assumes a well-formed file; a malformed one is a warning, not a failed build
+                out["warnings"].append(f"{rel}: the architecture check could not run ({type(e).__name__}: {str(e).splitlines()[0] if str(e) else 'no detail'})")
         aid = "arch_" + make_id(rel)
         title = str(data.get("title") or data.get("name") or f.name)
         out["nodes"].append({"id": aid, "label": title, "file_type": "document", "source_file": rel, "kind": "architecture",
                              "summary": f"architecture graph of {data.get('name', f.name)}", "stages": []})
         ids: dict[str, str] = {}
-        for layer in data.get("layers") or []:
-            for n in [*(layer.get("nodes") or []), *[m for g in layer.get("groups") or [] for m in g.get("nodes") or []]]:
+        for layer in (l for l in data.get("layers") or [] if isinstance(l, dict)):
+            groups = [g for g in layer.get("groups") or [] if isinstance(g, dict)]
+            for n in [*(layer.get("nodes") or []), *[m for g in groups for m in g.get("nodes") or []]]:
                 if not isinstance(n, dict) or not n.get("id"):
                     continue
                 nid = ids[n["id"]] = f"arch_{make_id(rel)}_{make_id(str(n['id']))}"
